@@ -9,41 +9,25 @@ module fetch (input zero, rst, clk, branch, input [31:0] sigext, output [31:0] i
 
   reg [31:0] inst_mem [0:31];
 
-  assign inst = inst_mem[pc[31:2]];
-
-  initial begin
-    // Examples
-    inst_mem[0] <= 32'h00000000; // nop
-    inst_mem[1] <= 32'h00500113; // addi x2, x0, 5  ok
-    inst_mem[2] <= 32'h00210233; // add  x4, x2, x2  ok
-    //inst_mem[1] <= 32'h00202223; // sw x2, 8(x0) ok
-    //inst_mem[1] <= 32'h0050a423; // sw x5, 8(x1) ok
-    //inst_mem[2] <= 32'h0000a003; // lw x1, x0(0) ok
-    //inst_mem[1] <= 32'hfff00113; // addi x2,x0,-1 ok
-    //inst_mem[2] <= 32'h00318133; // add x2, x3, x3 ok
-    //inst_mem[3] <= 32'h40328133; // sub x2, x5, x3 ok
-  end
+  assign inst = inst_mem[pc[6:2]];
   
 endmodule
 
 module PC (input [31:0] pc_in, input clk, rst, output reg [31:0] pc_out);
 
   always @(posedge clk) begin
-    pc_out <= pc_in;
-    if (~rst)
-      pc_out <= 0;
+    if (!rst)
+      pc_out <= 32'b0;
+    else
+      pc_out <= pc_in;
   end
 
 endmodule
 
 module decode (input [31:0] inst, writedata, input clk, output [31:0] data1, data2, ImmGen, output alusrc, memread, memwrite, memtoreg, branch, output [1:0] aluop, output [9:0] funct);
   
-  wire branch, memread, memtoreg, MemWrite, alusrc, regwrite;
-  wire [1:0] aluop; 
   wire [4:0] writereg, rs1, rs2, rd;
   wire [6:0] opcode;
-  wire [9:0] funct;
-  wire [31:0] ImmGen;
 
   assign opcode = inst[6:0];
   assign rs1    = inst[19:15];
@@ -59,15 +43,16 @@ endmodule
 
 module ControlUnit (input [6:0] opcode, input [31:0] inst, output reg alusrc, memtoreg, regwrite, memread, memwrite, branch, output reg [1:0] aluop, output reg [31:0] ImmGen);
 
-  always @(opcode) begin
-    alusrc   <= 0;
-    memtoreg <= 0;
-    regwrite <= 0;
-    memread  <= 0;
-    memwrite <= 0;
-    branch   <= 0;
-    aluop    <= 0;
-    ImmGen   <= 0; 
+  always @(*) begin
+    alusrc   = 0;
+    memtoreg = 0;
+    regwrite = 0;
+    memread  = 0;
+    memwrite = 0;
+    branch   = 0;
+    aluop    = 0;
+    ImmGen   = 0;
+
     case(opcode) 
     	7'b0110011: begin // R type == 51
     	    regwrite <= 1;
@@ -106,16 +91,20 @@ module Register_Bank (input clk, regwrite, input [4:0] read_reg1, read_reg2, wri
   reg [31:0] reg_bank [0:31]; // 32 registers de 32 bits cada
 
   // fill the memory
-  initial begin
-    for (i = 0; i <= 31; i++) 
-      reg_bank[i] <= i;
-  end
+  // initial begin
+  //   for (i = 0; i <= 31; i++) 
+  //     reg_bank[i] <= i;
+  // end
 
-  assign read_data1 = reg_bank[read_reg1];
-  assign read_data2 = reg_bank[read_reg2];
+  // RISC-V requires x0 to always return zero.
+  assign read_data1 =
+    (read_reg1 == 0) ? 32'b0 : reg_bank[read_reg1];
+  
+  assign read_data2 =
+    (read_reg2 == 0) ? 32'b0 : reg_bank[read_reg2];
 	
   always @(posedge clk) begin
-    if (regwrite)
+    if (regwrite && writereg != 0)
       reg_bank[writereg] <= writedata;
   end
   
@@ -143,20 +132,21 @@ module alucontrol (input [1:0] aluop, input [9:0] funct, output reg [3:0] alucon
   assign funct3 = funct[2:0];
   assign funct7 = funct[9:3];
 
-  always @(aluop) begin
+  always @(*) begin
     case (aluop)
-      0: alucontrol <= 4'd2; // ADD to SW and LW
-      1: alucontrol <= 4'd6; // SUB to branch
-      default: begin
-        case (funct3)
-          0: alucontrol <= (funct7 == 0) ? /*ADD*/ 4'd2 : /*SUB*/ 4'd6; 
-          2: alucontrol <= 4'd7; // SLT
-          6: alucontrol <= 4'd1; // OR
-          //39: alucontrol <= 4'd12; // NOR
-          7: alucontrol <= 4'd0; // AND
-          default: alucontrol <= 4'd15; // Nop
+      2'b00: alucontrol <= 4'd2; // ADD
+      2'b01: alucontrol <= 4'd6; // SUB
+      2'b10: begin
+        case ({funct7, funct3})
+          {7'b0000000, 3'b000}: alucontrol = 4'd2; // ADD
+          {7'b0100000, 3'b000}: alucontrol = 4'd6; // SUB
+          {7'b0000000, 3'b111}: alucontrol = 4'd0; // AND
+          {7'b0000000, 3'b110}: alucontrol = 4'd1; // OR
+          {7'b0000000, 3'b010}: alucontrol = 4'd7; // SLT
+          default: alucontrol = 4'd15;
         endcase
       end
+      default: alucontrol = 4'd15;
     endcase
   end
 endmodule
@@ -189,7 +179,7 @@ module memory (input [31:0] address, writedata, input memread, memwrite, clk, ou
       memory[i] <= i;
   end
 
-  assign readdata = (memread) ? memory[address[31:2]] : 0;
+  assign readdata = (memread) ? memory[address[8:2]] : 0;
 
   always @(posedge clk) begin
     if (memwrite)
@@ -198,7 +188,7 @@ module memory (input [31:0] address, writedata, input memread, memwrite, clk, ou
 endmodule
 
 module writeback (input [31:0] aluout, readdata, input memtoreg, output reg [31:0] write_data);
-  always @(memtoreg) begin
+  always @(*) begin
     write_data <= (memtoreg) ? readdata : aluout;
   end
 endmodule
